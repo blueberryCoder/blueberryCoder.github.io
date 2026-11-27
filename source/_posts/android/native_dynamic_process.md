@@ -10,7 +10,7 @@ lang: zh-CN
 
 # 动态库的链接过程
 
-我之前写了简单的C++文件然后用Android Ndk构建除了一个动态库，通过readelf可以查看到这个动态库依赖了5个其他的动态库。根据以往的经验，一个工程依赖库应该是一个DAG（有向不循环图）。
+我之前写了一个简单的 C++ 文件，用 Android NDK 构建出了一个动态库。用 readelf 可以看到，它依赖了 5 个其他的动态库。按以往的经验，一个工程的依赖库应该构成一个 DAG（有向无环图，Directed Acyclic Graph）。
 
 ```sh
  0x0000000000000001 (NEEDED)             Shared library: [libandroid.so]
@@ -34,7 +34,7 @@ lang: zh-CN
     linker->>linker: prepare LoadTask list
     Note right of linker: Step 1. prepare loadtasks
     linker->>+LoadTask: create
-    Note over linker, LoadTask: Create a loadTask for current so that will be load 
+    Note over linker, LoadTask: Create a loadTask for the library to be loaded 
     LoadTask->>-linker: return
     Note right of linker: Step 2. bfs dependencies
     loop bfs dependencies
@@ -89,16 +89,16 @@ lang: zh-CN
 
 {% endmermaid %}
 
-上面是一个动态库被加载的大致流程，我们有时候会使用dlopen一个外部库，然后通过dlsym根据符号查找某个函数进行调用。这里就通过dlopen这个函数的调用作为切入点来分析动态库的加载过程。
+上面是一个动态库被加载的大致流程。我们平时会 dlopen 一个外部库，再用 dlsym 按符号名找到函数来调用；这里就以 dlopen 的调用作为切入点，分析动态库的加载过程。
 
 上图描述的动态库的加载流程粗略概括为：
 
-1. 获取调用方传入的要加载的库的名称、调用者的namespace。创建一个load_tasks列表。
-2. 根据库的名称创建一个LoadTask，放到遍历列表中。并开始遍历列表，通过LoadTask、创建soinfo、解析so文件，读取Shdrs、Phdrs、获取依赖库信息，然后对依赖的so库也创建一个LoadTask，并放到遍历列表load_tasks中，然后继续遍历列表。
-3. 打乱LoadTask列表的顺序、继续通过LoadTask预链接库。
-4. 根据Android中的namespace机制，构建一个local_group树，收集roots以便后续遍历。
-5. 遍历local_group树，对库进行重定位。
-6. 标记所有的库状态为已链接。调用每个库的构造器。
+1. 取得调用方传入的库名和调用者所在的 namespace，创建一个 `load_tasks` 列表。
+2. 按库名创建一个 LoadTask 放进列表，然后开始遍历：每个 LoadTask 会创建 soinfo、读取并解析 so 文件（Shdrs、Phdrs、依赖库信息），再为它依赖的每个 so 建一个 LoadTask 放进 `load_tasks`，如此往复。
+3. 打乱 `load_tasks` 的顺序，逐个通过 LoadTask 预链接库。
+4. 按 Android 的 namespace 机制构建 local_group 树，收集各 group 的 root 供后续遍历。
+5. 遍历 local_group 树，对库做重定位。
+6. 把所有库标记为已链接，然后调用每个库的构造器。
 
 # 打开一个动态库
 
@@ -517,7 +517,7 @@ bool find_libraries(android_namespace_t* ns,// caller的ns
 }
 
 ```
-find_libraries函数几乎包含了整个动态的加载阶段，它分了7步来加载动态，我们主要看下核心的一些步骤。
+find_libraries 几乎包含了整个动态库的加载阶段。它分了 7 步来加载，下面主要看其中核心的几步。
 
 # 一、BFS寻找所有的依赖
 
@@ -1213,7 +1213,35 @@ bool ElfReader::ReadDynamicSection() {
 
 # 二、加载动态库
 
-<img src="/images/android/native_dynamic_so_load.png" alt="LoadTask_load" width="720">
+`LoadTask::load` 到 `ElfReader::Load` 的方法调用顺序：
+
+{% mermaid sequenceDiagram %}
+    participant LT as LoadTask
+    participant ER as ElfReader
+    participant PH as linker_phdr
+
+    LT->>+ER: Load(address_space)
+    ER->>ER: ReserveAddressSpace(address_space)
+    ER->>+PH: phdr_table_get_load_size()
+    PH-->>-ER: load_size（按页对齐）
+    ER->>ER: ReserveWithAlignmentPadding(load_size)
+    ER->>+PH: mmap(MAP_ANONYMOUS)
+    PH-->>-ER: start
+    Note over ER: reserveSuccess
+    ER->>ER: LoadSegments()
+    loop 遍历所有可加载段（i 从 0 到 phdr_num）
+        alt pt_type == PT_LOAD
+            ER->>+PH: MapSegment(seg_idx, size)
+            PH-->>-ER: mmap64(MAP_FIXED)，映射到预留区间
+            ER->>ER: ZeroFillSegment()
+            ER->>ER: DropPaddingPages()
+            ER->>ER: MapBssSection()
+        end
+    end
+    ER->>ER: FindPhdr()
+    ER->>ER: FindGnuPropertySection()
+    ER-->>-LT: 回填 load_bias / load_start / phdr
+{% endmermaid %}
 
 ```cpp
   bool load(address_space_params* address_space) {
@@ -1645,7 +1673,7 @@ bool ElfReader::MapBssSection(const ElfW(Phdr)* phdr, ElfW(Addr) seg_page_end,
 
 # 三、预链接
 
-这里读取dynamic中的信息将符号表信息、重定位（rela）节、构造器、hash节、字符串节等信息的地址提前计算出来记录到soinfo中。
+这里会读取 .dynamic 段中的信息，把符号表、重定位（rela）节、构造器、hash 表、字符串表等的地址提前算出来，记录到 soinfo 中。
 
 ```cpp
 // An empty list of soinfos
