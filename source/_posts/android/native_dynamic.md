@@ -5,20 +5,21 @@ tags:
 - [code]
 categories:
 - [code]
+lang: zh-CN
 ---
 
 
 # 前言
-Android开发中涉及Native（C/C++等）程序、接入外部动态库、处理线上崩溃、Native Hook、加固、逆向等，都需要了解到动态链接技术。
+在 Android 开发中，无论是编写 Native（C/C++）代码、接入外部动态库、排查线上崩溃，还是实现 Native Hook、进行加固与逆向，都离不开对动态链接技术的理解。
 
-# 动态库与位置⽆关代码
+# 动态库与位置无关代码
 
 ## 共享库
-使用一些高级语言（C/C++）最终编译后产物是二进制文件。我们通常引用第三方库，会使用它的动态共享库。同时我们自己开发的二方库本身时也可能依赖其他的共享库，我们也可能给别人提供共享库。
+用高级语言（C/C++）写出来的程序，最终编译产物是二进制文件。我们引用第三方库时，用的通常是它的动态共享库；而我们自己开发的二方库，本身也可能依赖别的共享库，同时也可能被别的模块使用。
 
-我们为了代码复用，多个Module复用同样的代码时，我们可以将这些代码剥离处理做成一个共享库供其使用。
+为了代码复用，当多个 Module 需要复用同一份代码时，可以把它剥离出来做成一个共享库。
 <img src="/images/android/native_shared_library.png" alt="shared_library" width="720">
-共享库又分为静态库库和动态共享库。
+共享库又分为静态库和动态共享库。
 
 ## 静态共享库
 静态库是编译时依赖，即编译程序时，会将共享库的内容打包到可执行程序中（假设我们是一个可执行程序，依赖一个共享库）。而静态库不会作为单独的文件和可执行程序发布。
@@ -29,8 +30,8 @@ Android开发中涉及Native（C/C++等）程序、接入外部动态库、处�
 <img src="/images/android/native_dynamic_shared_library.png" alt="dynamic_shared" width="720">
 
 ## 位置无关代码
-因为动态库是要运行时动态加载，其加载位置即运行时地址是不固定的。因此需要保证代码时位置无关的(PIC, Position Idependent Code)。
-为了接下来的演示，我在Android Arm64平台写下如下代码:
+因为动态库是在运行时才被加载的，加载位置（运行时地址）并不固定，所以要求代码必须是位置无关的（PIC，Position Independent Code）。
+为了接下来的演示，我在 Android arm64 平台上写了如下代码：
 ```c++
 #include <jni.h>
 #include <string>
@@ -62,7 +63,7 @@ Java_com_blueberry_anative_MainActivity_stringFromJNI(
 }
 
 ```
-这段代码编译完后，我们可以在arm64-v8a目录中得到动态(libanative.so)。
+这段代码编译完成后，可以在 arm64-v8a 目录下得到动态库 libanative.so。
 
 我们使用`objdump -d libanative.so` 对产物进行反汇编。可以得到：
 ```asm
@@ -98,9 +99,9 @@ Java_com_blueberry_anative_MainActivity_stringFromJNI(
 ```asm
 1dca0:	14000002 	b	1dca8 <SayHelloWrapper+0x3c>
 ```
-这条指令对应的汇编语言是跳转到1dca8地址，即当前指令地址+2的位置，这里+2的单位是指令长度。虽然反汇编的结果是直接指向这个地址值，但它的指令其实用的是相对偏移。这一点从它的机器码的地位其实可以看出端倪（它的末尾是2）。另外这些指令的地址都是相对地址并不是动态库被加载后的运行时的地址。运行时的真实地址是基地址(load_bias)+这里的相对地址。load_bias为加载动态库后的执行段的起始地址。
+这条指令对应的汇编语言是跳转到1dca8地址，即当前指令地址偏移2条指令（偏移量+2，单位是指令长度，换算成字节就是+8）。虽然反汇编的结果是直接指向这个地址值，但它的指令其实用的是相对偏移。这一点从它的机器码的低位其实可以看出端倪（它的末尾是2）。另外，这些指令的地址都是相对地址，并不是动态库被加载后的运行时地址。运行时的真实地址 = 基地址（load_bias）+ 这里的相对地址，load_bias 是动态库加载后执行段的起始地址。
 
-这里的指令集是AArch64指令集，其中b指令的格式为：
+这里的指令集是AArch64指令集，其中 B 指令的格式为：
 ```
 31  30........5    0
 |  opcode=000101   | imm26 |
@@ -108,11 +109,11 @@ Java_com_blueberry_anative_MainActivity_stringFromJNI(
 - 剩下 26 位是带符号偏移量 imm26（相对于当前指令地址，单位是 4 字节）
 ```
 0x14000002的二进制是：`0001 0100 0000 0000 0000 0000 0000 0010`
-这条指令的opcode = 000101，imm26 = 0x0000002的偏移量 = 2 * 4 = 8 字节，也就是跳转的目标地址是距离当前指令地址+8字节的地址，因为当前指令的地址是：1dca0，所有目标地址是：1dca8。那么无论这个动态库被加载在什么位置都不影响这个跳转指令的正确性。
+这条指令的 opcode = 000101，imm26 = 2，所以偏移量 = 2 × 4 = 8 字节，也就是说目标地址在当前指令地址的基础上 +8 字节。当前指令地址是 0x1dca0，所以目标地址是 0x1dca8。那么无论这个动态库被加载到哪个位置，都不影响这条跳转指令的正确性。
 
 ## 绝对地址跳转
 
-当跨模块调用时，比如我们上面的代码在SayHello中使用了libc的printf函数。编译器在编译期间是无法知道这个函数的地址的，它是怎么保证跳转的正确呢？
+当跨模块调用时，比如我们上面的代码在SayHello中使用了libc的printf函数。编译器在编译期间无法知道这个函数的地址，那它又是怎么保证跳转正确的呢？
 那么我们先来使用objdump看下SayHello函数的汇编指令：
 ```asm
 
@@ -129,7 +130,7 @@ Java_com_blueberry_anative_MainActivity_stringFromJNI(
 ```asm
    1dc60:	94009224 	bl	424f0 <printf@plt>  
 ```
-是想跳转到printf函数，它跳转的地址是424f0，对应的符号是printf@plt。
+这条指令想跳转到 printf 函数，跳转地址是 424f0，对应的符号是 printf@plt。
 我们使用`objdump -d -j .plt libanative.so`查看对应plt表，得到：
 ```asm
 ...
@@ -140,24 +141,41 @@ Java_com_blueberry_anative_MainActivity_stringFromJNI(
    424fc:	d61f0220 	br	x17
 ...
 ```
-可以看到地址00000000000424f0对应的代码段，它只有4条指令。这段代码通常被称为“蹦床（trampoline"或跳板函数(stubs)。下面我们逐行解释下这段代码。
+可以看到地址 00000000000424f0 对应的代码段只有 4 条指令。这段代码通常被称为“蹦床”（trampoline），也叫跳板函数（stub）。下面我们逐行解释。
 
 ```asm
 ...
 00000000000424f0 <printf@plt>:
-   // 将47000（.got.plt表的基址）放到x16寄存器。
+   // x16 = GOT 基址页 0x47000（即 .got.plt 的起始页）。adrp 以当前页为基准取 4KB 页地址，仍与加载基址无关。
    424f0:	b0000030 	adrp	x16, 47000 <_ZTVSt9bad_alloc@@Base+0x740>
-   // 将x16寄存器的值+88得到的地址存放到x17寄存器。（即got表中这个函数对应的slot地址）
+   // x17 = *(x16 + 88)：取的是"槽里存的值"，不是槽的地址。88 = 0x58，是 printf 的 GOT 槽在 .got.plt 中的偏移（0x47000 + 0x58 = 0x47058）。
    424f4:	f9402e11 	ldr	x17, [x16, #88]
-   // 将x16寄存器的值加0x58也就是十进制88,（即got表中这个函数对应的slot地址）用户之后的resolve回填函数地址。
+   // x16 = x16 + 0x58 = 0x47058，也就是 printf 那个 GOT 槽的地址：把"槽的地址"留在 x16，
+   // 而槽里存的值（真正的函数地址）在 x17，两者用途不同，别混为一谈。
+   // 这个地址是 glibc 懒绑定解析器的"定位依据"：首次调用时槽里放的是 PLT0 的地址，解析器靠 x16
+   // 反推出这是第几个重定位项，查符号表拿到 printf 的真实地址回填进该槽，然后再跳过去。
+   // （Android 的 bionic 不做懒绑定，加载期就把槽填好了，x16 这步没有实际作用，见文末"Android 上的差异"。）
    424f8:	91016210 	add	x16, x16, #0x58
-   // 跳转到x17中存放的地址（即got表中对应的地址）。
+   // br x17：跳到 x17 里存的地址——首次调用进解析桩（顺手完成回填），之后再次调用就直接进 printf。
    424fc:	d61f0220 	br	x17
 ...
 ```
-上面的代码首先会找到GOT表的基地址，然后加上当前函数对应在got表slot槽的偏移。然后往这个slot对应的地址跳转，并且用x16保存了slot的地址。即x16存放的是slot的地址，x17存放的是slot中值。slot中存放的值是目标函数的地址即printf函数的地址（假设已经完成延时绑定的话）。
+> 说明：这几条注释讲的是 glibc 的懒绑定（lazy binding）流程：槽 → PLT0 → `_dl_runtime_resolve` → 回填。Android 的 bionic 不走这套，`dlopen` 时就把所有槽绑定完（等价强制 `RTLD_NOW`），所以 `add x16` 那步拿到的槽地址没人使用，详见后文“Android 上的差异”。
 
-下面我们来看got表的信息，着重看got表0x58偏移对应的内容（got表的基地址为0x47000）。
+上面的代码先找到 GOT 表的基地址，再加上当前函数对应槽的偏移；随后把槽里的值取到 x17 作为跳转地址，同时用 x16 保存槽的地址。也就是说，x16 存的是槽的地址，x17 存的是槽里的值，而槽里存的值就是目标函数的地址（假设已经完成延时绑定）。
+
+> Tips：`x16`/`x17` 不是随手挑的。AAPCS64 把 `r16/IP0`、`r17/IP1` 规定为“can be used by call veneers and PLT code”的临时寄存器，链接器生成的桩可以随意覆盖、不必保存——所以这里的 `add x16, ...` 才敢直接把页基址毁掉。分工也就固定下来了：
+>
+> - x17 = 跳转目标：`br x17` 的落点。在这个桩里是槽里存的值（初始为 PLT0 的地址，解析完成后是 printf 的真实地址）。
+> - x16 = 给解析器的地址参数：在这个桩里是 `&GOT[n]`（`0x47058`），既指明“要回填哪个槽”，也是解析器反算重定位下标的依据。
+>
+> 一句话：x16 回答“我是谁”，x17 回答“跳到哪”。后面 PLT0 那段是同一套路，只是 x16 换成了 `&GOT[2]`（解析器约定的 `ip0`），而真正的 `&GOT[n]` 早在函数桩的 `stp x16, x30` 时就压栈保存了。对比一下 x86-64：那边靠 `push $index` 把重定位下标显式地传给解析器，aarch64 没有这种便宜可占，只能拿槽地址当身份。
+
+把上面这几段串起来，整条调用链是这样的（`SayHello` → `printf@plt` → `.got.plt` → `libc.so`）：
+
+{% excalidraw plt_call %}
+
+下面我们来看 GOT 表的信息，重点是 0x58 偏移对应的那个槽（0x47000 是 .got.plt 所在页的基址）。
 因为.got.plt是数据段，我们用`objdump -s -j .got -j .got.plt libanative.so`来查看：
 
 .got用来保存全局变量引用的地址，.got.plt用来保存函数引用的地址。
@@ -196,20 +214,59 @@ Contents of section .got.plt:
  47090 90240400 00000000 90240400 00000000  .$.......$......
  470a0 90240400 00000000 90240400 00000000  .$.......$......
 ```
-最左边一列是数据的地址，后面的4列是数据，数据是以小端方式排列的。一行显示16字节，那么0x47000 + 0x58对应的槽的就在数据的第4行第3列。
-它的值为90240400 00000000，另外我们可以看到got表中前0x47038前的都是0，后面每个槽的值都是90240400 00000000。（这里每个槽都是8个字节）。
+最左边一列是数据的地址，后面 4 列是数据，以小端方式排列。一行显示 16 字节；那么 0x47000 + 0x58 对应的槽，就在 .got.plt 的第 4 行第 2 列。
+它的值为 90240400 00000000；另外可以看到 0x47038 之前的槽都是 0，之后的每个槽都是 90240400 00000000（每个槽 8 字节）。
 
-这里是因为，GOT表中的前几个槽都时预留的不给我们的代码使用，后续的槽默认都PLT0(PLT表的基地址)。
+这里是因为，GOT表的前3个槽（`0x47020`、`0x47028`、`0x47030`）是ABI预留给动态链接器、不给我们的代码使用的；从`0x47038`开始的槽才对应具体函数，这些槽在链接期被写成PLT0的地址（`0x42490`），等着第一次调用时被解析器覆盖成真实地址。下面的`readelf -r`也能印证：`.rela.plt`里第一条重定位的偏移就是`0x47038`，前3个槽没有任何重定位项。
 
-具体来讲，我通过查资料得到在linux系统中动态库被加载后动态加载器会给他们赋值：
+那为什么`objdump`看到这3个槽是0？因为`objdump -s`看的是磁盘上的文件镜像，而GOT是运行时表：这3个槽的值要由动态链接器在加载时写入，文件里只能是0占位。同理，`.got`整段是0也很正常——那里的槽服务于数据引用，靠`R_AARCH64_RELATIVE`/`R_AARCH64_GLOB_DAT`在加载时填，`readelf -r libanative.so`能看到这批重定位项。
 
-GOT[0]:保存的是.dynamic段的地址（即动态段的起始地址）。动态链接器ld.so启动时会用这个地址来获取需要解析的动态信息，比如 .dynsym、.dynstr、.rel.plt等表。
+具体来讲，在 Linux 系统（glibc）中，动态库被加载后 `ld.so` 会给这三个槽赋值：
 
-GOT[1]:保存的是linker/loader的解析函数地址，即_dl_runtime_resolve（或平台相关的 resolver stub）。当你第一次调用某个外部函数时，PLT entry会跳到GOT[1]指向的解析器。解析器会根据GOT[2]+槽地址找到具体要解析的符号，然后去加载对应的动态库函数地址。
+GOT[0]：按 ABI 约定是 `.dynamic` 段的地址。aarch64 的懒绑定流程其实并不读它，所以它常被留成 0。
 
-GOT[2]:保存的是link_map 结构体指针，这是动态链接器内部维护的ELF链接状态表（每个已加载的共享对象有一个link_map节点）。_dl_runtime_resolve通过GOT[2]能够知道“当前进程有哪些已加载的库”，从而去符号查找、重定位。
+GOT[1]：`link_map` 指针，动态链接器内部维护的“这个 SO 是哪一份映射”的节点。解析器拿着它去做符号查找和重定位，同时也是 `_dl_runtime_resolve` 的第一个参数。
 
-但通过我们这个Android平台的so文件，我发现GOT[6]（这个例子中就是地址0x47030）应该存储的是linker/loader的解析函数地址，即_dl_runtime_resolve。
+GOT[2]：`_dl_runtime_resolve` 的入口地址。上面 PLT0 里那句 `ldr x17, [x16, #48]; br x17` 取的就是它——GOT[2] 不填好，PLT0 就没法把控制权交给解析器。
+
+这三条不是推测，glibc 在 `sysdeps/aarch64/dl-machine.h` 的 `elf_machine_runtime_setup` 里写得很直白：
+
+```c
+/* Set up the loaded object described by L so its unrelocated PLT
+   entries will jump to the on-demand fixup code in dl-runtime.c.  */
+elf_machine_runtime_setup (struct link_map *l, struct r_scope_elem *scope[],
+                           int lazy, int profile)
+{
+  if (l->l_info[DT_JMPREL] && lazy)
+    {
+      got = (ElfW(Addr) *) D_PTR (l, l_info[DT_PLTGOT]);  /* .got.plt 基址 */
+      got[1] = (ElfW(Addr)) l;                            /* link_map */
+      got[2] = (ElfW(Addr)) &_dl_runtime_resolve;         /* 解析器入口 */
+    }
+}
+```
+
+<https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/aarch64/dl-machine.h>
+
+注意两点：第一，`got[1]` 是 link_map、`got[2]` 才是解析器，两者别弄反（不少中文资料抄反了）；第二，整段赋值被 `if (l->l_info[DT_JMPREL] && lazy)` 包着——只有开懒绑定时才写。这正好解释了为什么在 Android 的 so 里这 3 个槽永远是 0。
+
+> Tips：`link_map` 是加载器为每个已加载对象维护的“登记表”，GOT[1] 存的就是指向它的指针。下面这 5 个字段是 SVR4 约定的、与调试器（`r_debug`）通信的协议部分；bionic 的公开头文件 `link.h` 里也只有这几个字段：
+>
+> ```c
+> struct link_map {
+>     ElfW(Addr) l_addr;        /* ELF 文件地址与内存地址的差值，即 load_bias */
+>     char *l_name;             /* 对象的绝对路径 */
+>     ElfW(Dyn) *l_ld;          /* .dynamic 段在内存中的地址 */
+>     struct link_map *l_next;  /* 已加载对象的双向链表 */
+>     struct link_map *l_prev;
+> };
+> ```
+>
+> 但解析器真正要用的是 glibc 在这些字段后面追加的私有字段：`l_info[]`（按 `DT_*` 标签索引的动态段项，`DT_SYMTAB`、`DT_STRTAB`、`DT_JMPREL` 都从这里取）、`l_scope`（符号查找作用域）、`l_phdr`、`l_versions` 等。也就是说 `_dl_fixup(l, reloc_arg)` 里的 `l` 携带着“符号表在哪、字符串表在哪、作用域是谁”的全部信息，解析器只用 `reloc_arg` 加上 `l_info[]` 就能定位到本次要填的那条重定位。
+>
+> 另外，只有前 5 个字段是稳定的协议部分，后面的字段属于 glibc 内部实现、随版本变化，写代码时不要依赖它们的布局。
+
+回到我们这个 Android 平台的 so：`0x47030` 正是 GOT[2]，它的值是 `0`，而不是 `_dl_runtime_resolve`。原因见本节末尾“Android 上的差异”。
 另外我们也可以通过readelf查看槽位的属性：
 
 ```
@@ -225,35 +282,37 @@ Relocation section '.rela.plt' at offset 0x11d88 contains 122 entries:
 000000047060  018900000402 R_AARCH64_JUMP_SL 000000000001dc6c SayHelloWrapper + 0
 000000047068  01aa00000402 R_AARCH64_JUMP_SL 000000000001dd64 _ZNSt6__ndk112bas[...
 ```
-我们可以看到printf函数对应的槽信息，它的类型为：R_AARCH64_JUMP_SLOT 表示“这个 GOT 条目需要在运行时被填充成目标函数的真实地址”。
+printf 对应的槽，重定位类型是 `R_AARCH64_JUMP_SLOT`，表示这个 GOT 条目需要在运行时被填成目标函数的真实地址。
 
-90240400 00000000 因为是小端存储的，所以对应的值是：0x402490，它就是PLT0的地址。
+90240400 00000000 因为是小端存储的，所以对应的值是：0x42490，它就是PLT0的地址——链接器在链接期把每个函数槽都填成了这个值，含义是“每个外部函数的第一次调用都先落到 PLT0”。
+
+另外注意 printf 那条重定位的偏移是 `0x47058`，正好等于 `adrp x16, 47000` 之后 `ldr x17, [x16, #88]` 访问的槽（0x47000 + 0x58），两处可以互相印证。
 我们使用`objdump -d -j .plt libanative.so`来看.plt表来验证。
 ```asm
 // PLT 表头（PLT0）
 0000000000042490 <__cxa_finalize@plt-0x20>:
-//  入栈保存 x16/IP0 与 LR（x30）
+// 入栈保存 x16/IP0 与 LR（x30）：此刻 x16 还是 &GOT[n]，解析器要靠它知道是哪个槽（PLT0 随后会覆盖 x16，所以必须先存）
    42490:	a9bf7bf0 	stp	x16, x30, [sp, #-16]!
-// x16 = .got.plt 所在页基址   
+// x16 = 0x47000：.got.plt 所在页的基址（adrp 只能按 4KB 页取址，注意它不是 .got.plt 的起点 0x47020）
    42494:	b0000030 	adrp	x16, 47000 <_ZTVSt9bad_alloc@@Base+0x740>
-// x17 = [.got.plt + 0x30（48）]（解析器入口指针 _dl_runtime_resolve）   
+// x17 = *(0x47000 + 48) = *(0x47030)：0x47030 是 .got.plt 起点的第 3 个槽 GOT[2]，里面存的就是解析器入口
+// 注意：文件里这个槽是 0，要等 ld.so 在加载时把它写成 _dl_runtime_resolve（见下方 glibc 源码）
    42498:	f9401a11 	ldr	x17, [x16, #48]
-// x16 =  .got.plt + 0x30（把“当前槽地址”传给解析器）   
+// x16 = .got.plt + 0x30 = 0x47030，即 &GOT[2]（glibc 约定解析器的第一个参数 ip0 = &PLTGOT[2]）
+// 注意：真正的“当前槽地址”（&GOT[n]）不在这里传，而是上一行 stp 时由调用它的那个桩压栈保存
    4249c:	9100c210 	add	x16, x16, #0x30
 //  跳到解析器（_dl_runtime_resolve 的桩）   
    424a0:	d61f0220 	br	x17
    424a4:	d503201f 	nop
    424a8:	d503201f 	nop
    424ac:	d503201f 	nop
-
 ...
-
 ```
-从上面的分析，我们得到我们在第一次调用print这个外部函数时，由于GOT表中的条目是指向PLT0，所以我们最终调用了_dl_runtime_resolve函数。 
+从上面的分析（以 glibc 为例），我们在第一次调用 printf 这个外部函数时，由于 GOT 表中的条目是指向 PLT0，所以我们最终调用了 `_dl_runtime_resolve` 函数。 
 
-_dl_runtime_resolve因为知道GOT表的槽（保存在x16寄存器的槽位置）并且通过.rela.plt也能知道我们调用的函数的符号信息，找到对应的外部函数的地址。然后执行，并且将查到的地址写入到我们槽。那么下次再调用这个函数就不用再执行解析操作了。这个机制也叫延时绑定机制(lazy binding)。
+_dl_runtime_resolve 怎么知道要解析谁？它从 x16 拿到槽的地址，结合 .rela.plt 就能知道这是第几条重定位、对应哪个符号，再顺着符号表找到目标函数的真实地址；然后跳过去，并把地址写回这个槽。这样下次再调用同一个函数，直接从槽里取地址即可，不必再解析 —— 这个机制就叫延时绑定（lazy binding）。
 
-_dl_runtime_resolve是一个glibc中的一个汇编段，它在dl-trampoline.S文件中。 它的大致实现为：
+_dl_runtime_resolve 是 glibc 里的一段汇编实现，位于 dl-trampoline.S，大致实现如下：
 ```asm
 
 /* RELA relocatons are 3 pointers */
@@ -282,10 +341,45 @@ _dl_runtime_resolve:
 ```
 <https://elixir.bootlin.com/glibc/glibc-2.29/source/sysdeps/aarch64/dl-trampoline.S>
 
-但是Android使用的bionic的libc，它没有_dl_runtime_resolve函数的定义，上述代码PLT[0]，以及调用_dl_runtime_resolve的方式是我查资料，并且在linux的gcc libc中看到实现。
-而Android默认并没有开启延时绑定（RTLD_LAZY），它在so加载时直接进行了绑定。
+### Android 上的差异：没有懒绑定
 
-<https://android.googlesource.com/platform/bionic/>
+上面这套“槽里放 PLT0 → PLT0 调 `_dl_runtime_resolve` → 解析器回填槽 → 下次直达”的流程，是 glibc 的行为。Android 用的 bionic libc 里没有 `_dl_runtime_resolve` 这个函数，也不做懒绑定，bionic 自己的头文件写得很直接：
+
+> Not supported on Android. Android always uses RTLD_NOW for security reasons.
+> Resolving all undefined symbols before dlopen() returns means that RELRO
+> protections can be applied to the PLT before dlopen() returns.
+>
+> —— `bionic/libc/include/dlfcn.h` 中 `RTLD_LAZY` 的注释
+
+<https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/include/dlfcn.h>
+
+落到链接器代码上，`relocate()` 对 `DT_JMPREL` 是一次性全部处理，没有“留到首次调用”的分支（日志里打印的是 `[ relocating %s plt rela ]`）：
+
+<https://android.googlesource.com/platform/bionic/+/refs/heads/main/linker/linker_relocate.cpp>
+
+这正好解释了本文 dump 里的几个现象：
+
+1. GOT[0]~GOT[2] 在 Android 上恒为 0。glibc 那边由 `ld.so` 写进去的 link_map 和解析器地址，bionic 从来不写；`elf_machine_runtime_setup` 那段代码在 bionic 里根本不存在。
+2. 函数槽在 so 加载（`dlopen` 返回前）时就被 `R_AARCH64_JUMP_SLOT` 写成真实地址——printf 的槽里是 libc 中 printf 的实际地址，文件里看到的 `0x42490` 只是链接器留下的初值，加载时先被重定位改成运行时地址、再被 JUMP_SLOT 覆盖。
+3. PLT0（`0x42490`）这段代码在 Android 上永远不会被执行：它的 `ldr x17, [x16, #48]` 读的正是 GOT[2]，而 GOT[2] 是 0，真跳过去就是跳到 0 地址；bionic 提前把每个槽填好，每个桩的 `br x17` 直接进真实函数，根本轮不到 PLT0。
+4. 前面按懒绑定讲的 `add x16, x16, #slot`（把槽地址交给解析器）在 Android 上没有实际作用——没人读 x16。
+
+想自己验证的话，三组命令足够：
+
+```shell
+# 1. 文件镜像里的槽值（0x47020~0x47037 是预留槽，0x47038 起是 PLT0 初值）
+objdump -s -j .got -j .got.plt libanative.so
+
+# 2. 谁负责填这些槽：从 0x47038 开始才是 JUMP_SLOT，前 3 个槽不在其中
+readelf -r libanative.so | grep -E "JUMP_SLOT|RELATIVE"
+
+# 3. 有没有开全量绑定（BIND_NOW）
+readelf -d libanative.so | grep -E "BIND_NOW|FLAGS"
+```
+
+所以：“前几项是 0”不是 Android 特有的现象，Linux 上看文件镜像同样也是 0（都是运行时写）；真正的平台差异在运行时——glibc 会把 GOT[1]、GOT[2] 填好并维持懒绑定，bionic 则一个都不填，改成加载期全量绑定。
+
+这个选择换来的是安全收益：加载期全绑定 + RELRO，PLT/GOT 在 so 加载返回前就可以设为只读，GOT 覆盖类攻击少了一个落点，这也是 bionic 把 `RTLD_LAZY` 直接当 `RTLD_NOW` 的原因。
 
 # ELF文件格式
 
@@ -298,10 +392,10 @@ ELF（Executable and Linkable Format）常见发音：(/ɛlf/)，elf的中文意
 <img src="/images/android/native_c_compilation.png" alt="elf_brief" width="720">
 
 ## Ehdr 
-Ehdr，定义了文件基础信息，它在整个文件的开头，它拥有文件的标识（Magic 为'E','L','F'）、ELF版本号、CPU架构类型、程序入的虚拟地址、Promgram header表的偏移、数量、Section Header表的偏移、数量、Section String表的偏移、大小等等。
+Ehdr 定义了文件的基础信息，位于整个文件的开头：文件标识（Magic 为 'E','L','F'）、ELF 版本号、CPU 架构类型、程序入口的虚拟地址、Program header 表的偏移和数量、Section Header 表的偏移和数量、Section String 表的偏移和大小等等。
 
 
-```
+```cpp
 #define EI_NIDENT (16)
 // 32 bit
 typedef struct
@@ -370,14 +464,14 @@ ELF Header:
   Number of section headers:         34
   Section header string table index: 32
 ```
-文件头信息中，多数信息是固定不变的（Margic、Version、Machine等）。所以我们重点关注下e_phoff 、 e_shoff 、 e_phnum 、 e_shnum 、 e_shstrndx这些值。这几个字段描述了三类信息：Section头、Program头、字符串。
+文件头信息中，多数信息是固定不变的（Magic、Version、Machine 等）。所以重点关注 e_phoff、e_shoff、e_phnum、e_shnum、e_shstrndx 这几个值。这几个字段描述了三类信息：Section头、Program头、字符串。
 
-Section和Program是对这个文件的两种不同视角的描述，Section为不加载的情况下的静态分析视角、Pragma描述的是文件加载后的运行时视角。
+Section 和 Program 是对同一个文件的两种描述视角：Section 面向不加载时的静态分析，Program header 描述的是文件加载后的运行时视角。
 
 ## Shdr
 Section Header, ELF文件中的代码(code)、数据(data)分为了一些连续的块。Section Header就是描述这些块的名称、类型、在文件中的偏移、被加载后的虚拟地址（应该被加载在什么地方）、大小等。为了节省篇幅，我后续只贴出64位的数据结构。
 
-```
+```cpp
 typedef struct
 {
   Elf64_Word	sh_name;		/* Section name (string tbl index) */
@@ -471,7 +565,7 @@ Section Headers:
        0000000000013649  0000000000000000           0     0     1
 ```
 
-重点看下字段的类型吧，
+重点看下字段的类型：
 
 **sh_type**
 
@@ -520,13 +614,13 @@ Section Headers:
 - .got.plt
 用于延时绑定，上文已经提到。
 - .rel.*
-包含重定向的信息，_dl_runtime_resolv 借助它来寻找外部函数以及修改GOT表。
+包含重定位信息，_dl_runtime_resolve 借助它来查找外部函数并修改 GOT 表。
 - .rela.*
 同上，只是它有addend信息。
 - .dynamic
 动态链接的数据结构和对象，用来描述依赖库、符号表、重定位信息、初始化/析构函数等；它是动态链接工作的“说明书”。
 - .init_array
-存放一组函数指针，这组函数会在可执行文件初始化后立即执行。C语言中`__attribute__((constructor)`标记的函数就会存放在这里。
+存放一组函数指针，这组函数会在可执行文件初始化后立即执行。C 语言中用 `__attribute__((constructor))` 标记的函数就会放在这里。
 - .fini_array
 与.init_array相反，程序销毁的时候执行。
 - .shstrtab
@@ -540,7 +634,7 @@ Section Headers:
 - .dynstr
 字符串表，用于动态链接时。
 - .interp
-RTLD_* 是一组 动态加载标志（flags），用于 dlopen() 这个函数。如：RTLD_LAZY，懒解析：只在第一次调用符号时才解析。RTLD_NOW 立即解析：dlopen() 时就把所有未定义符号解析完（性能差但安全）。
+动态链接器（program interpreter）的路径：Android 上是 `/system/bin/linker64`，x86-64 Linux 上是 `/lib64/ld-linux-x86-64.so.2`。
 - .rel.dyn
 全局变量可重定位表。
 - .rel.plt
@@ -548,13 +642,15 @@ RTLD_* 是一组 动态加载标志（flags），用于 dlopen() 这个函数。
 - .eh_frame
 发生crash后，用于栈展开（unwind）。
 
-为了加载可执行文件，我们需要以不同的方式组织code和data，所有ELF有另一种逻辑视图（运行视图），它叫做segments，它用在运行时。相对应的上面讲的Section它可能用在静态链接时，以及我们用工具分析二进制文件时。
+> 顺带说明：`RTLD_LAZY` / `RTLD_NOW` 是 `dlopen()` 的加载标志，不是 ELF 里的节。`RTLD_LAZY` 表示懒解析——符号第一次被调用时才解析；`RTLD_NOW` 表示在 `dlopen()` 返回前把未定义符号全部解析完（慢一点但更安全，配合 RELRO 可以让 PLT 提前只读）。Android 的 bionic 不支持 `RTLD_LAZY`，会直接按 `RTLD_NOW` 处理。
 
-所有理论上Section信息时，在运行时是可选的（我分析bionic时，如果有section 信息，加载器也会读取）。程序通过Pragma header就可以知道如何去加载这个ELF文件到内存中。
+为了加载可执行文件，我们需要以不同的方式组织 code 和 data，所以 ELF 还有另一种逻辑视图（运行视图），叫做 segment，用于运行时。相对应的，上面讲的 Section 用在静态链接时，以及我们用工具分析二进制文件时。
+
+所以理论上 Section 信息在运行时是可选的（我分析 bionic 时发现，如果存在 section 信息，加载器也会读取）。程序通过 Program header 就能知道如何把这个 ELF 文件加载到内存里。
 
 ## Phdr
 与Shdr相对，Phdr是提供segments视图(运行视图)，它给操作系统或动态链接器（dynamic-linker）提供了如何去加载这个程序的信息。与之相对的Shdr可以看作是提供给程序静态链接用的。
-```
+```cpp
 typedef struct
 {
   Elf64_Word	p_type;		/* Segment type */
@@ -567,7 +663,7 @@ typedef struct
   Elf64_Xword	p_align;		/* Segment alignment */
 } Elf64_Phdr;
 ```
-这个头信息描述了Segemnt的类型、标志、在ELF文件中的偏移、被加载的虚拟的地址、物理地址、该Segement在文件中的大小、在内存中的占用大小等。
+这个头信息描述了 Segment 的类型、标志、在 ELF 文件中的偏移、被加载的虚拟地址、物理地址、该 Segment 在文件中的大小、在内存中的占用大小等。
 
 **p_offset**
 
@@ -627,16 +723,16 @@ Program Headers:
    07
    08     .note.android.ident .note.gnu.build-id
 ```
-从上面的信息中，我们可以看到Segemnts的被映射的地址范围、标记、权限信息。以及每个Segment与Sections的对应关系。
+从上面的信息中，可以看到各 Segment 被映射的地址范围、标记、权限信息，以及每个 Segment 与 Section 的对应关系。
 这个so文件中：
 
 PHDR：是Program Header自身。
 
-GNU_STACK： 表示的是程序的栈是否允许有可执⾏权限，其p_flags⼀般是RW，表示栈不允许有可执⾏权限。
+GNU_STACK：表示程序栈是否允许可执行权限，其 p_flags 一般是 RW，表示栈不可执行。
 
-LOAD: 有3个LOAD Segments他们的执行权限分别是：R、RE、RW。
+LOAD：有 3 个 LOAD 段，执行权限分别是 R、RE、RW。
 
-DYNAMIC： 内存映射结束后，dynamic linker还会去查找外部符号（函数、变量）的地址，并填写GOT表的Slot，这个过程叫重定向，其相关的信息都在.dynamic中。
+DYNAMIC： 内存映射结束后，dynamic linker还会去查找外部符号（函数、变量）的地址，并填写 GOT 表的 Slot，这个过程叫重定位，相关信息都在 .dynamic 中。
 
 NOTE： 是一些非必要的注释信息，其中.note.gnu.build-id是动态库的build-id信息。
 
@@ -665,7 +761,7 @@ typedef struct
 
 **st_info**
 
-符号的binding和类型，binging有：
+符号的 binding 和类型，binding 有：
 
 - STB_LOCAL：局部符号（仅当前文件可见）
 - STB_GLOBAL：全局符号（可导出/可被其他文件引用）
@@ -689,7 +785,7 @@ typedef struct
 
 ## 符号表
 
-符号存放在符号表中，其中.dynsym存放GLOBAL和WEAK类的符号、.symtab存放GLOBAL、WEAK、LOCAL符号。因此.dynsym是.symtab的一个子集。每个符号表都有与之对应的字符串池，如.shstrtab、.strtab。
+符号存放在符号表中，其中.dynsym存放GLOBAL和WEAK类的符号、.symtab存放GLOBAL、WEAK、LOCAL符号。因此.dynsym是.symtab的一个子集。每个符号表都有与之对应的字符串表：.dynsym 对应 .dynstr，.symtab 对应 .strtab。
 使用命令`readelf --dyn-sym -W  libanative.so` 可以查看符号表中的符号信息：
 ```
 ➜  arm64-v8a readelf --dyn-sym -W  libanative.so
@@ -751,14 +847,14 @@ Symbol table '.dynsym' contains 587 entries:
    315: 0000000000025908     0 NOTYPE  LOCAL  DEFAULT   14 $x.187
    316: 0000000000025940     0 NOTYPE  LOCAL  DEFAULT   14 $x.188     
 ```
-可以看到.symtab中的符号的数量远比.dynsym 中的符号数量多的多，而多出来的符号只是用于调试，不会影响程序的正常运行。因此一般的release的动态库中，都会把 .symtab 给裁剪掉。所以局部符号是外部不可见的。
+可以看到.symtab中的符号的数量远比.dynsym 中的符号数量多得多，而多出来的符号只是用于调试，不会影响程序的正常运行。因此一般的release的动态库中，都会把 .symtab 给裁剪掉。所以局部符号是外部不可见的。
 
 ## Hash表
 我们知道dlsym等接口可以通过符号名查找符号的地址，这是如何实现的呢？
 
 最简单的，我们可以通过Section Headers等信息，获取 .dynsym 或者 .symtab 的地址，然后遍历一下符号表中的所有符号，并匹配符号名即可。显然这种方式效率太低。
 
-为了提升程序的加载速度和运行效率，ELF采用了hash查找方式，传入符号名，就可以通过hash算法算得符号在符号表中得index。
+为了提升加载速度和运行效率，ELF 采用 hash 查找：传入符号名，用 hash 算得符号在符号表中的下标（index）。
 
 有两种hash表，分别为 .hash 和 .gnu_hash ，可以只存在一种，也可以同时存在两种。
 
@@ -790,11 +886,11 @@ Section Headers:
        0000000000008838  0000000000000018   A       3     0     8
   [ 9] .rela.plt         RELA             0000000000011d88  00011d88
 ```
-已GNU hash为例，大致算法实现如下：
+以 GNU hash 为例，大致算法实现如下：
 
 - 来自bionic libc:
 
-```c
+```cpp
 // linker_soinfo.cpp
 
 const ElfW(Sym)* soinfo::find_symbol_by_name(SymbolName& symbol_name,
@@ -879,7 +975,7 @@ static std::pair<uint32_t, uint32_t> calculate_gnu_hash_simple(const char* name)
 需要注意的是，只有 .dynsym 有hash表， .symtab 是没有hash表只能遍历查找。
 
 # 重定位
-前文讲到调用外部函数时，会获取GOT表槽中的值作为地址然后跳转过去，而这个地址在编译时无法确定，所以运行时会被dynamic linker设置位真正的函数地址。这个给GOT表设置真实地址的过程就叫做重定位。
+前文讲到调用外部函数时，会获取GOT表槽中的值作为地址然后跳转过去，而这个地址在编译时无法确定，所以运行时需要由 dynamic linker 把它设置成真正的函数地址。给 GOT 表设置真实地址的这个过程就叫重定位。
 
 ## 重定位信息
 
@@ -899,7 +995,7 @@ typedef struct
 ```
 
 **r_offset**
-指向需要执行重定位操作的位置。如GOT表重定位的case下，这个值就是被需要被重定位的函数对应的GOT表Slot的相对地址。
+指向需要执行重定位操作的位置。比如 GOT 表重定位的情况下，这个值就是需要被重定位的函数所对应的 GOT 表 Slot 的相对地址。
 
 - 对于 ET_REL 类型的二进制文件，此值表示节（section）内的偏移量，即需要进行重定位的节内位置。
 
@@ -980,9 +1076,9 @@ Relocation section '.rela.plt' at offset 0x11d88 contains 122 entries:
 - Offset,对应Elf64_Rela中的r_offset字段。
 - Info,对应Elf64_Rela中的r_info字段。
 - Type,对应r_info中的重定位类型信息。
-- Symbol's Value,对对应r_info中计算出的符号地址信息。
+- Symbol's Value，对应 r_info 中算出的符号地址信息。
 - Symbol's Name + Addend，对应r_info中查找符号表的符号名信息。
-通过上面的打印，不难发现：，除了外部符号（Symbol's Value等于0）外，很多内部符号也需要重新定位。
+通过上面的打印不难发现：除了外部符号（Symbol's Value 等于 0）之外，很多内部符号也需要重定位。
 
 ## 重定位过程
 ### R_AARCH64_JUMP_SLOT
@@ -1082,7 +1178,7 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
 
 ```
 
-## R_AARCH64_GLOB_DAT
+### R_AARCH64_GLOB_DAT
 这类是全局变量的地址。
 ```c++
 // linker_relocate.cpp 
@@ -1130,15 +1226,15 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
 
 ```
 
-## R_AARCH64_RELATIVE
-基址修正、无外部符号依赖。即它的重定位不依赖符号解析。计算方式： B + A;
+### R_AARCH64_RELATIVE
+基址修正，不依赖外部符号（不需要符号解析）。计算方式：B + A。
 
-## R_AARCH64_ABS64
-64 位绝对地址重定位，需要符号解析。常见于需要存放全局变量或函数的真实指针的场景。计算方式：B + S;
+### R_AARCH64_ABS64
+64 位绝对地址重定位，需要符号解析，常见于需要存放全局变量或函数真实指针的场景。计算方式：B + S。
 
 # Dynamic段
 
-Phdr中的LOAD和GNU_RELRO只负责动态库的地址映射。而Sections Header中信息主要都存入了dynamic段，它包含了linker需要的大多数信息。
+Phdr 中的 LOAD 和 GNU_RELRO 只负责动态库的地址映射；而 Section Header 中的信息主要都存入了 dynamic 段，它包含了 linker 需要的大部分信息。
 
 ```sh
 ➜  arm64-v8a readelf -l libanative.so
@@ -1202,20 +1298,18 @@ typedef struct
 - DT_HASH,符号哈希表，用于快速符号查找
 - DT_STRTAB,指向字符串表，用于存储库名、符号名
 - DT_PLTGOT,PLT/GOT 表地址
-- SONAME,当前动态库名称的索引，索引是相对于.dynstr表的偏移
-- SYMTAB,.dynsym表起始地址
-- SYMENT,.dynsym表表项大小
-- STRTAB,.dynstr表起始地址
-- STRSZ,.dynstr表的字节数大小
-- INIT_ARRAY .init_array表的起始地址
-- .INIT_ARRAYSZ .init_array表的字节数大小
+- DT_SONAME，当前动态库名称的索引（相对 .dynstr 的偏移）
+- DT_SYMENT，.dynsym 表项大小
+- DT_STRSZ，.dynstr 表的字节数大小
+- DT_INIT_ARRAY，.init_array 表的起始地址
+- DT_INIT_ARRAYSZ，.init_array 表的字节数大小
 
 **d_val**
 保存一个整数值，其含义视具体情况而定，例如可以表示单个重定位条目的大小等。
 **d_ptr**
 保存一个虚拟内存地址，可指向链接器所需的各种位置；一个典型示例是，当 d_tag 为 DT_SYMTAB 时，它指向符号表的地址。
 
-执行```arm64-v8a readelf -d libanative.so```
+执行 `readelf -d libanative.so`：
 ```sh
 ➜  arm64-v8a readelf -d libanative.so
 
@@ -1251,7 +1345,7 @@ Dynamic section at offset 0x45d48 contains 29 entries:
  0x000000006fffffff (VERNEEDNUM)         2
  0x0000000000000000 (NULL)               0x0
 ```
-可见.dynamic 和Section Headers类似，指向的是参与动态链接的Sections
+可见 .dynamic 和 Section Header 类似，指向的是参与动态链接的那些 Section。
 
 # 参考
 https://docs.oracle.com/cd/E23824_01/html/819-0690/chapter6-48031.html#scrolltoc
