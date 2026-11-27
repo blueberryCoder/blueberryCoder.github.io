@@ -12,6 +12,17 @@
   display: block
   height: auto
 
+/* Muse 主题把站点标题渲染成"深色底板"（.brand 的 background: var(--btn-default-bg)），
+   在白色页面上就是一块黑底白字。这里去掉底板，改用与正文/文章标题一致的色值。 */
+.brand {
+  background: transparent;
+  color: var(--link-color);
+}
+
+.brand:hover {
+  color: var(--link-hover-color);
+}
+
 .post-banner {
   width: 100%;
   height: 300px; /* 必须要有高度！ */
@@ -19,4 +30,15 @@
   background-position: center;
   border-radius: 8px;
   margin-bottom: 20px;
+}
+/* Excalidraw 图（{% excalidraw %} 内联的 SVG） */
+.excalidraw-figure {
+  margin: 1.6em 0;
+  text-align: center;
+}
+
+.excalidraw-figure svg {
+  width: 100%;
+  height: auto;
+  max-width: 820px;
 }

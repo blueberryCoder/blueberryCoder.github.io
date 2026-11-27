@@ -8,6 +8,7 @@ categories:
 - [graphic]
 mathjax: true
 
+lang: zh-CN
 ---
 # 光谱
 1666年牛顿发现太阳光经三棱镜的折射后可呈现彩色光，称为光的色散现象。

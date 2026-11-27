@@ -5,6 +5,7 @@ tags:
 - [code]
 categories:
 - [code]
+lang: zh-CN
 ---
 
 # 动态库的链接过程
