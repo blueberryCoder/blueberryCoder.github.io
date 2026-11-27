@@ -1215,32 +1215,45 @@ bool ElfReader::ReadDynamicSection() {
 
 `LoadTask::load` 到 `ElfReader::Load` 的方法调用顺序：
 
-{% mermaid sequenceDiagram %}
+{% mermaid %}
+sequenceDiagram
     participant LT as LoadTask
     participant ER as ElfReader
     participant PH as linker_phdr
 
+    activate LT
     LT->>+ER: Load(address_space)
-    ER->>ER: ReserveAddressSpace(address_space)
+    ER->>+ER: ReserveAddressSpace(address_space)
     ER->>+PH: phdr_table_get_load_size()
-    PH-->>-ER: load_size（按页对齐）
-    ER->>ER: ReserveWithAlignmentPadding(load_size)
-    ER->>+PH: mmap(MAP_ANONYMOUS)
+    Note right of PH: 返回所有可加载段的大小<br/>（按页对齐）
+    PH-->>-ER: load_size: size_t
+    ER->>+PH: ReserveWithAlignmentPadding(size)
+    Note right of PH: 通过 mmap 预留虚拟内存
+    PH->>PH: mmap(MAP_ANONYMOUS)
     PH-->>-ER: start
     Note over ER: reserveSuccess
-    ER->>ER: LoadSegments()
-    loop 遍历所有可加载段（i 从 0 到 phdr_num）
+    deactivate ER
+    ER->>+ER: LoadSegments()
+    loop 遍历所有可加载段（i < phdr_num）
         alt pt_type == PT_LOAD
-            ER->>+PH: MapSegment(seg_idx, size)
-            PH-->>-ER: mmap64(MAP_FIXED)，映射到预留区间
-            ER->>ER: ZeroFillSegment()
-            ER->>ER: DropPaddingPages()
-            ER->>ER: MapBssSection()
+            Note over ER,PH: 把 ELF 文件段映射到之前预留的虚拟内存
+            ER->>+ER: MapSegment(seg_idx, size)
+            ER->>+PH: mmap64(MAP_FIXED)
+            PH-->>-ER:
+            deactivate ER
+            ER->>+ER: ZeroFillSegment()
+            deactivate ER
+            ER->>+ER: DropPaddingPages()
+            deactivate ER
+            ER->>+ER: MapBssSection()
+            deactivate ER
         end
     end
-    ER->>ER: FindPhdr()
-    ER->>ER: FindGnuPropertySection()
-    ER-->>-LT: 回填 load_bias / load_start / phdr
+    deactivate ER
+    ER->>+ER: FindPhdr()
+    deactivate ER
+    ER-->>-LT:
+    deactivate LT
 {% endmermaid %}
 
 ```cpp
