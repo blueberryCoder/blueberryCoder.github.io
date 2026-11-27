@@ -7,6 +7,7 @@
     "clean": "hexo clean",
     "deploy": "hexo deploy",
     "server": "hexo server",
+    "dev": "hexo server",
     "excalidraw": "node tools/excalidraw2svg.js"
   },
   "hexo": {

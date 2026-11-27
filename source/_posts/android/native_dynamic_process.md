@@ -192,7 +192,7 @@ static soinfo* find_library(android_namespace_t* ns,// caller所处的namespace
 
   if (name == nullptr) {
     si = solist_get_somain();
-    // 加载目标库
+    // 加载目标库，注意这里的library_names_count传入了1
   } else if (!find_libraries(ns,
                              needed_by,
                              &name,
@@ -267,7 +267,7 @@ bool find_libraries(android_namespace_t* ns,// caller的ns
     LD_LOG(kLogDlopen, "find_library_internal(ns=%s@%p): task=%s, is_dt_needed=%d",
            start_ns->get_name(), start_ns, task->get_name(), is_dt_needed);
 
-// 读取ELF文件，将Shdrs和Phdrs等映射进来，并为依赖创建load_task放到load_tasks列表中。这是一种BFS遍历
+// 读取ELF文件，将Shdrs和Phdrs等映射进来，并为依赖创建load_task放到load_tasks列表中。这是一种BFS遍历，这个函数下文会继续展开讲，
     if (!find_library_internal(start_ns, task, &zip_archive_cache, &load_tasks, rtld_flags)) {
       return false;
     }
@@ -307,7 +307,7 @@ bool find_libraries(android_namespace_t* ns,// caller的ns
   // 打乱加载的顺序
   // Step 2: Load libraries in random order (see b/24047022)
   LoadTaskList load_list;
-  // 找出还没有linked的so
+  // 按 soinfo 去重，逐个加载
   for (auto&& task : load_tasks) {
     soinfo* si = task->get_soinfo();
     auto pred = [&](const LoadTask* t) {
@@ -519,6 +519,8 @@ bool find_libraries(android_namespace_t* ns,// caller的ns
 ```
 find_libraries 几乎包含了整个动态库的加载阶段。它分了 7 步来加载，下面主要看其中核心的几步。
 
+> 阅读提示：下面的主线流程按「所有依赖都是第一次加载」来讲。代码里反复出现的 `!si->is_linked()` 判断可以先忽略——那是为「依赖已经在进程里」准备的短路，这种情况统一在文末「依赖已经加载的情况」一节单独讲。
+
 # 一、BFS寻找所有的依赖
 
 ```cpp
@@ -531,6 +533,7 @@ static bool find_library_internal(android_namespace_t* ns, // 名称空间
   soinfo* candidate;
 
   // 看看当前的名称空间是否已经能访问到这个so。
+  // 命中说明它已经在进程里，直接复用——这种「已加载」的情况详见文末「依赖已经加载的情况」一节。
   if (find_loaded_library_by_soname(ns, task->get_name(), true /* search_linked_namespaces */,
                                     &candidate)) {
     LD_LOG(kLogDlopen,
@@ -545,7 +548,7 @@ static bool find_library_internal(android_namespace_t* ns, // 名称空间
   LD_DEBUG(any, "[ \"%s\" find_loaded_library_by_soname failed (*candidate=%s@%p). Trying harder... ]",
            task->get_name(), candidate == nullptr ? "n/a" : candidate->get_realpath(), candidate);
 
-  // 加载这个动态库
+  // 加载这个动态库，这个函数的实现参考下面
   if (load_library(ns, task, zip_archive_cache, load_tasks, rtld_flags,
                    true /* search_linked_namespaces */)) {
     return true;
@@ -657,7 +660,8 @@ static bool load_library(android_namespace_t* ns,
   return load_library(ns, task, load_tasks, rtld_flags, realpath, search_linked_namespaces);
 }
 
-
+// 为这个动态库创建 soinfo，读取 ELF 头与 .dynamic 段，顺带设置 DT_SONAME / DT_RUNPATH / DT_FLAGS_1；
+// 再遍历 DT_NEEDED，为每个依赖创建 LoadTask 并 push 进 load_tasks —— BFS 队列正是靠这一步不断变长，循环才停不下来。
 static bool load_library(android_namespace_t* ns,
                          LoadTask* task,
                          LoadTaskList* load_tasks,
@@ -742,7 +746,7 @@ static bool load_library(android_namespace_t* ns,
   soinfo* si = soinfo_alloc(ns, realpath.c_str(), &file_stat, file_offset, rtld_flags);
   // 将soinfo设置给加载任务
   task->set_soinfo(si);
-  // 注意：创建ELFReader，读取ELF文件.
+  // 注意：创建ELFReader，读取ELF文件。下文会展开再讲。
   // Read the ELF header and some of the segments.
   if (!task->read(realpath.c_str(), file_stat.st_size)) {
     task->remove_cached_elf_reader();
@@ -817,11 +821,22 @@ soinfo* soinfo_alloc(android_namespace_t* ns, const char* name,
 }
 
 ```
+
 ## 读取ELF文件
 
+`load_library()` 里那句 `task->read(...)` 实际走到的是 `LoadTask::read()`，它自己几乎不做事：先从共享表里取出（没有就建一个）这个 soinfo 对应的 `ElfReader`，然后把读文件这件事转交出去。
+
 ```cpp
-// linkerphdr.cpp
-// 读取ELF文件
+bool read(const char* realpath, off64_t file_size) {
+  ElfReader& elf_reader = get_elf_reader();
+  return elf_reader.Read(realpath, fd_, file_offset_, file_size);   // ← 真正的读 ELF
+}
+```
+
+所以干活的其实是 `ElfReader::Read()`：它按顺序读 ELF 头、校验 magic、读程序头与节头，再把 `.dynamic`、`.dynstr` 映射进来。代码比较长，我们顺着它的调用顺序往下看。
+
+```cpp
+// linker_phdr.cpp
 bool ElfReader::Read(const char* name, int fd, off64_t file_offset, off64_t file_size) {
   if (did_read_) {
     return true;
@@ -1211,9 +1226,21 @@ bool ElfReader::ReadDynamicSection() {
 
 这里读取了ELF文件的基本信息并完成了校验。并且将Phdr、Shdr、dynamic节、strtab节等映射到了内存，并记录到了ELFReader中的变量。
 
-# 二、加载动态库
+# 二、LoadTask::load
 
-`LoadTask::load` 到 `ElfReader::Load` 的方法调用顺序：
+BFS 阶段只做到了“把每个 so 的 ELF 头、程序头、`.dynamic` 读进内存”，段本身还没有映射。BFS 结束后 `find_libraries` 进入 Step 2：先把 `load_tasks` 按 soinfo 去重成 `load_list`，再打乱顺序（为了让各个 so 的加载地址随机化，见 b/24047022），最后逐个调用 `task->load(address_space)`：
+
+```cpp
+  for (auto&& task : load_list) {
+    address_space_params* address_space =
+        (reserved_address_recursive || !task->is_dt_needed()) ? &extinfo_params : &default_params;
+    if (!task->load(address_space)) {
+      return false;
+    }
+  }
+```
+
+`LoadTask::load()` 自己只做两件事：把活交给 `ElfReader::Load()` 去预留地址空间、映射段；再把 ElfReader 算出来的 `load_bias`、`load_start`、`phdr` 等回填到 soinfo。下面先看调用顺序，再看代码。
 
 {% mermaid %}
 sequenceDiagram
@@ -1225,18 +1252,18 @@ sequenceDiagram
     LT->>+ER: Load(address_space)
     ER->>+ER: ReserveAddressSpace(address_space)
     ER->>+PH: phdr_table_get_load_size()
-    Note right of PH: 返回所有可加载段的大小<br/>（按页对齐）
+    Note right of PH: return size of loadable segments,<br/>page aligned
     PH-->>-ER: load_size: size_t
     ER->>+PH: ReserveWithAlignmentPadding(size)
-    Note right of PH: 通过 mmap 预留虚拟内存
+    Note right of PH: reserve virtual memory by mmap
     PH->>PH: mmap(MAP_ANONYMOUS)
     PH-->>-ER: start
     Note over ER: reserveSuccess
     deactivate ER
     ER->>+ER: LoadSegments()
-    loop 遍历所有可加载段（i < phdr_num）
+    loop i < phdr_num
         alt pt_type == PT_LOAD
-            Note over ER,PH: 把 ELF 文件段映射到之前预留的虚拟内存
+            Note over ER,PH: map elf file region to the reserved virtual memory
             ER->>+ER: MapSegment(seg_idx, size)
             ER->>+PH: mmap64(MAP_FIXED)
             PH-->>-ER:
@@ -1686,7 +1713,22 @@ bool ElfReader::MapBssSection(const ElfW(Phdr)* phdr, ElfW(Addr) seg_page_end,
 
 # 三、预链接
 
-这里会读取 .dynamic 段中的信息，把符号表、重定位（rela）节、构造器、hash 表、字符串表等的地址提前算出来，记录到 soinfo 中。
+Step 2 结束后，所有 so 都已经映射进内存、`load_bias` 也定了，但重定位还没开始。`find_libraries` 的 Step 3 会遍历所有 LoadTask，逐个调 `prelink_image()`：
+
+```cpp
+  // Step 3: pre-link all DT_NEEDED libraries in breadth first order.
+  for (auto&& task : load_tasks) {
+    soinfo* si = task->get_soinfo();
+    if (!si->is_linked() && !si->prelink_image(dlext_use_relro)) {
+      return false;
+    }
+    register_soinfo_tls(si);
+  }
+```
+
+所谓“预链接”，就是把 `.dynamic` 段摊平：地址类的项（`DT_SYMTAB`、`DT_STRTAB`、`DT_RELA`、`DT_PLTRELA`、`DT_INIT`、`DT_HASH` 等，存的是 `d_un.d_ptr`）统一加上 `load_bias` 换算成运行时地址；数值类的项（`DT_RELASZ`、`DT_INIT_ARRAYSZ` 等，存的是 `d_un.d_val`）直接当数量/大小用。两类结果一起缓存进 soinfo 的成员（`symtab_`、`strtab_`、`rela_`、`plt_rela_`、`rela_count_`、`init_func_`、`init_array_count_`、hash 表等）。
+
+做完这一步，后面的重定位、符号查找就不用每次再去遍历 `.dynamic` 了。注意它**只算地址，不解析符号、也不写 GOT**——那些是“四、链接”阶段的事。
 
 ```cpp
 // An empty list of soinfos
@@ -2217,6 +2259,21 @@ void phdr_table_get_dynamic_section(const ElfW(Phdr)* phdr_table, size_t phdr_co
 ```
 
 # 四、链接
+
+预链接只把地址算好了，符号还没解析、GOT 里也还是初始值。`find_libraries` 的 Step 5 先收集各 local group 的 root，Step 6 再遍历 group 内的 so，逐个调 `link_image()`：
+
+```cpp
+        if (__libc_shared_globals()->load_hook) {
+          __libc_shared_globals()->load_hook(si->load_bias, si->phdr, si->phnum);
+        }
+        lookup_list.set_dt_symbolic_lib(si->has_DT_SYMBOLIC ? si : nullptr);
+        if (!si->link_image(lookup_list, local_group_root, link_extinfo, &relro_fd_offset) ||
+            !get_cfi_shadow()->AfterLoad(si, solist_get_head())) {
+          return false;
+        }
+```
+
+`soinfo::link_image()` 干三件事：先把 `PT_LOAD` 段临时改成可写；再调 `relocate()` 按重定位表把 GOT/数据里的地址填好；最后把段恢复成只读，并开启 GNU RELRO。
 
 ```cpp
 bool soinfo::link_image(const SymbolLookupList& lookup_list, soinfo* local_group_root,
@@ -3007,6 +3064,21 @@ inline bool is_symbol_global_and_defined(const soinfo* si, const ElfW(Sym)* s) {
 
 # 五、调用构造器
 
+所有 so 都链接完、并在 Step 7 里被标记为已链接之后，`find_libraries()` 就返回了。真正调用构造器是在 `do_dlopen()` 里——拿到目标 so 的 handle 之后：
+
+```cpp
+  soinfo* si = find_library(ns, translated_name, flags, extinfo, caller);
+  ...
+  if (si != nullptr) {
+    void* handle = si->to_handle();
+    si->call_constructors();          // ← 构造器在这里执行
+    ...
+    return handle;
+  }
+```
+
+`soinfo::call_constructors()` 的顺序是：先执行非主程序的 `DT_PREINIT_ARRAY`，再递归调用**依赖库**的构造器（保证被依赖的先初始化），最后才是自己的 `DT_INIT` 和 `DT_INIT_ARRAY`。
+
 ```cpp
 void soinfo::call_constructors() {
   if (constructors_called) {
@@ -3049,6 +3121,48 @@ void soinfo::call_constructors() {
   }
 }
 ```
+
+# 依赖已经加载的情况
+
+上面的流程里其实一直藏着一个“短路”：如果某个 so 已经在进程里，就不会再走「读 ELF → 映射 → 重定位」那一整套。
+
+在展开之前，先看看这个短路的核心判定——`soinfo::is_linked()` 的实现（`linker_soinfo.cpp`）：
+
+```cpp
+bool soinfo::is_linked() const {
+  return (flags_ & FLAG_LINKED) != 0;
+}
+
+void soinfo::set_linked() {
+  flags_ |= FLAG_LINKED;
+}
+```
+
+它就是查 soinfo 的 `flags_` 位掩码里有没有 `FLAG_LINKED` 这一位。这个位由 `set_linked()` 置上，时机是 `find_libraries` 的 **Step 7**——整批 so 全部链接成功后才统一打标；中间任何一个链接失败，整批回滚，不会留下“链接了一半却假装完成”的半成品。注意 `link_image()` 成功时置的是另一个位 `FLAG_IMAGE_LINKED`（`link_image` 开头用 `is_image_linked()` 做防重入短路），和 `FLAG_LINKED` 分工不同。这个位一旦置上就没有清除路径——`dlclose` 真正卸载时是整个 soinfo 被析构回收，而不是清标志位。
+
+下面以 `libanative.so` 依赖 `libc.so` 为例（`libc.so` 在主程序启动时就已经加载了），把完整流程走一遍。
+
+## Step 1（BFS 建任务队列）：依赖照常入队，但命中“已加载”短路
+
+1. `load_library()` 解析 `libanative.so` 的 `DT_NEEDED`，会给 `libc.so` 也建一个 LoadTask 入队；
+2. BFS 轮到 `libc.so` 这个任务时，`find_library_internal()` 先按 soname 查 `find_loaded_library_by_soname()`，
+   直接命中已加载的 `libc.so` 的 soinfo，于是 `task->set_soinfo(候选)` 之后**直接 `return true`**——不建新 soinfo，也不再读一次 ELF；
+3. 就算第一步按 soname 没命中（比如同一个库换了名字/路径），`load_library()` 里还有更准的一手
+   `find_loaded_library_by_inode()`（比对 inode + file_offset），命中后同样 `task->set_soinfo(si)` 返回。
+
+**依赖边照常记录**：回到 Step 1 循环体，`libanative->add_child(libc)` 无条件执行（此时 `needed_by=libanative ≠ start_with`，`is_dt_needed=true`）。这条边后面的符号查找和卸载判断都要用。而 `DF_1_GLOBAL` 的全局组维护被 `!si->is_linked()` 挡掉——`libc.so` 启动时就已经加进各 namespace 的 global group，不重复加。
+
+## Step 2/3/6（mmap / prelink / link）：全部被 `is_linked()` 跳过
+
+| 阶段 | 判定 | 结果 |
+| --- | --- | --- |
+| Step 2 收集 `load_list` | `if (!si->is_linked() && ...)` | 不进 `load_list`，不再 mmap，`load_bias` 不变 |
+| Step 3 预链接 | `if (!si->is_linked() && !prelink_image(...))` | 不重复 prelink，`.dynamic` 不重新摊平 |
+| Step 6 链接 | `if (!si->is_linked() && ...)` | 不跑 `link_image()`/`relocate()`，GOT 不重填 |
+
+## 构造器不会重跑
+
+`do_dlopen()` 里 `call_constructors()` 会递归遍历依赖，但每个 soinfo 有 `constructors_called` 标志（见「五、调用构造器」），`libc.so` 启动时已经置位，递归到它直接 `return`——`DT_INIT` 只跑一次。
 
 # 参考
 Android的namespace机制: <https://zhenhuaw.me/blog/2017/namespace-based-dynamic-linking.html>
